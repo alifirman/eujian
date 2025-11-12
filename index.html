@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Manajemen Ujian</title>
+    <!-- Load Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for professional look */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f4f8;
+        }
+        .container-card {
+            box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.1), 0 0 10px -5px rgba(0, 0, 0, 0.04);
+        }
+        /* Spinner CSS sederhana */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            border-left-color: #3b82f6;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <!-- 1. DATA DEFINITIONS (Link Data & Exam Links) -->
+    <script>
+        // URL Publik Google Sheet (CSV Output) untuk data pengguna (Sheet "user", gid=0)
+        const USER_DATA_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQ4Y0U-9-PO74pFOjbU5jPrAk8lfWSzMAxSLp-4IukkYq_VOUSb1N_rtcO1QJAB09hHJuo37RWjCRo_/pub?gid=0&single=true&output=csv";
+        
+        // URL Publik Google Sheet (CSV Output) untuk data link ujian (Sheet "url ujian", gid=1366487320)
+        const EXAM_DATA_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQ4Y0U-9-PO74pFOjbU5jPrAk8lfWSzMAxSLp-4IukkYq_VOUSb1N_rtcO1QJAB09hHJuo37RWjCRo_/pub?gid=1366487320&single=true&output=csv";
+
+        // Global variable untuk menyimpan data pengguna yang diambil dari CSV
+        let APP_USERS = [];
+        
+        // Global variable untuk menyimpan list ujian (array of objects)
+        let APP_EXAM_LINKS = [];
+        
+        // --- Date Parsing Utility (Diperbarui untuk HILANGKAN WAKTU dan hanya fokus pada tanggal) ---
+        function parseDateString(dateString) {
+            if (!dateString) return null;
+            
+            const cleanedString = dateString.trim().replace(/[\-.]/g, '/');
+            
+            let year, month, day;
+            let date;
+
+            // Coba parsing sebagai Date standar
+            date = new Date(cleanedString);
+
+            // Jika parsing standar gagal atau menghasilkan tanggal invalid, coba pola DD/MM/YYYY atau YYYY/MM/DD
+            if (isNaN(date.getTime())) {
+                let parts;
+
+                // Coba format YYYY/MM/DD
+                parts = cleanedString.match(/^(\d{2,4})\/(\d{1,2})\/(\d{1,2})/);
+                if (parts) {
+                    year = parseInt(parts[1], 10);
+                    month = parseInt(parts[2], 10); 
+                    day = parseInt(parts[3], 10);
+                }
+                
+                // Coba format DD/MM/YYYY
+                if (!parts) {
+                    parts = cleanedString.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+                    if (parts) {
+                        day = parseInt(parts[1], 10);
+                        month = parseInt(parts[2], 10);
+                        year = parseInt(parts[3], 10);
+                    }
+                }
+                
+                if (!parts || !year || !month || !day) {
+                    console.warn(`[DEBUG DATE FAIL] Format tidak cocok (hanya YYYY/MM/DD atau DD/MM/YYYY yang diterima): "${dateString}".`);
+                    return null;
+                }
+            } else {
+                 // Jika parsing standar berhasil, ambil komponen D/M/Y-nya
+                 year = date.getFullYear();
+                 month = date.getMonth() + 1; // 1-based
+                 day = date.getDate();
+            }
+
+
+            // Konstruksi Date Object baru.
+            // PENTING: Waktu diatur ke 00:00:00 untuk normalisasi perbandingan HARI.
+            const normalizedDate = new Date(year, month - 1, day, 0, 0, 0, 0); 
+
+            if (isNaN(normalizedDate.getTime())) {
+                console.warn(`[DEBUG DATE FAIL] Tanggal Invalid setelah normalisasi. Input: "${dateString}" -> Y:${year}, M:${month}, D:${day}`);
+                return null;
+            }
+            return normalizedDate;
+        }
+    </script>
+
+    <!-- 2. LOGIN CONTAINER -->
+    <div id="login-container" class="container-card bg-white p-8 rounded-xl w-full max-w-md transition-opacity duration-300">
+        <h1 class="text-2xl font-bold text-gray-800 mb-6 text-center">Sistem Ujian Online</h1>
+        <p class="text-gray-500 mb-6 text-center">Silakan masuk untuk mengakses tautan ujian Anda.</p>
+
+        <form id="login-form">
+            <div class="mb-4">
+                <label for="username-input" class="block text-sm font-medium text-gray-700 mb-1">Username</label>
+                <input type="text" id="username-input" required autocomplete="username"
+                       class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+            </div>
+            <div class="mb-6">
+                <label for="password-input" class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                <input type="password" id="password-input" required autocomplete="current-password"
+                       class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+            </div>
+
+            <button type="submit" id="login-button" disabled
+                    class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 rounded-lg transition duration-200 focus:outline-none focus:ring-4 focus:ring-blue-500 focus:ring-opacity-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center">
+                <span id="button-text">Memuat Data...</span>
+                <span id="button-loader" class="spinner ml-2 hidden"></span>
+            </button>
+            <p id="login-message" class="text-sm text-red-600 mt-4 text-center"></p>
+        </form>
+    </div>
+
+    <!-- 3. EXAM LINK CONTAINER (Halaman Setelah Login) -->
+    <div id="exam-container" class="container-card bg-white p-8 rounded-xl w-full max-w-xl hidden transition-opacity duration-300">
+        <header class="mb-8 border-b pb-4">
+            <h1 id="welcome-message" class="text-2xl font-bold text-gray-800 mb-1">Selamat Datang!</h1>
+            <!-- Menampilkan Kelas/Jurusan pengguna (user.kelas) -->
+            <p id="class-info" class="text-lg text-blue-600 font-medium"></p>
+        </header>
+
+        <section class="mb-8">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">Tautan Ujian Aktif</h2>
+            <div id="exam-list" class="space-y-4">
+                <!-- Daftar ujian aktif akan disisipkan di sini secara dinamis -->
+            </div>
+        </section>
+
+        <footer class="pt-4 border-t">
+            <button id="logout-button"
+                    class="w-full bg-red-500 hover:bg-red-600 text-white font-semibold py-2 rounded-lg transition duration-200 focus:outline-none focus:ring-4 focus:ring-red-500 focus:ring-opacity-50">
+                Keluar (Logout)
+            </button>
+        </footer>
+    </div>
+
+    <!-- 4. JAVASCRIPT LOGIC -->
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const loginContainer = document.getElementById('login-container');
+            const examContainer = document.getElementById('exam-container');
+            const loginForm = document.getElementById('login-form');
+            const loginMessage = document.getElementById('login-message');
+            const usernameInput = document.getElementById('username-input');
+            const passwordInput = document.getElementById('password-input');
+            const loginButton = document.getElementById('login-button');
+            const buttonText = document.getElementById('button-text');
+            const buttonLoader = document.getElementById('button-loader');
+            const logoutButton = document.getElementById('logout-button');
+            const welcomeMessage = document.getElementById('welcome-message');
+            const classInfo = document.getElementById('class-info');
+            const examListContainer = document.getElementById('exam-list');
+
+            // --- Fungsi Utilitas UI ---
+
+            // Menampilkan atau menyembunyikan kontainer
+            const showContainer = (containerId) => {
+                loginContainer.classList.add('hidden');
+                examContainer.classList.add('hidden');
+                document.getElementById(containerId).classList.remove('hidden');
+            };
+            
+            // Format tanggal untuk tampilan (Hanya Tanggal, misal: 12 Nov 2025)
+            const formatDateOnly = (date) => date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+
+            // Menampilkan halaman ujian untuk user yang terotentikasi
+            const renderExamPage = (user) => {
+                const now = new Date();
+                
+                // PENTING: Normalisasi waktu saat ini ke tengah malam (00:00:00) 
+                // agar perbandingan HANYA berdasarkan hari.
+                const today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0); 
+                
+                // 1. Filter ujian berdasarkan kelas pengguna
+                const userClass = user.class.toUpperCase(); // Versi uppercase untuk filtering
+                
+                console.log(`[DEBUG RENDER] Kelas/Jurusan Anda (Digunakan untuk Filter): ${userClass}`);
+                
+                // Filter 1: Ujian yang kelasnya mencakup kelas pengguna. 
+                // Mendukung multi-kelas ATAU ditujukan untuk "SERUM" (semua kelas).
+                const relevantExams = APP_EXAM_LINKS.filter(exam => {
+                    const isSpecificClassMatch = exam.kelas.includes(userClass);
+                    const isSerumMatch = exam.kelas.includes("SERUM"); 
+                    
+                    const isRelevant = isSpecificClassMatch || isSerumMatch;
+                    
+                    if (!isRelevant) {
+                        // Tampilkan debug jika ujian TIDAK relevan
+                        console.log(`[DEBUG FILTER] Ujian "${exam.mapel}" diabaikan. Target: [${exam.kelas.join(', ')}]. Anda: ${userClass}`);
+                    } else if (isSerumMatch && !isSpecificClassMatch) {
+                         console.log(`[DEBUG FILTER] Ujian "${exam.mapel}" ditampilkan. (Match: SERUM - Semua Kelas).`);
+                    } else {
+                         console.log(`[DEBUG FILTER] Ujian "${exam.mapel}" ditampilkan. (Match: ${userClass}).`);
+                    }
+
+                    return isRelevant;
+                });
+
+                console.log(`[DEBUG RENDER] Ujian Relevan (Berdasarkan Kelas/Jurusan): ${relevantExams.length} ujian ditemukan.`);
+                if (relevantExams.length === 0) {
+                     console.log("[DEBUG HINT] Pastikan kolom 'kelas' di Google Sheet UJIAN mengandung persis nilai ini, cth: 'XII IPA', 'XII IPA,XI IPS', atau 'serum'.");
+                }
+
+                // Filter 2: Ujian yang saat ini aktif (mulai <= today <= akhir)
+                const activeExams = relevantExams.filter(exam => {
+                    const isMulaiValid = exam.mulai instanceof Date && !isNaN(exam.mulai);
+                    const isAkhirValid = exam.akhir instanceof Date && !isNaN(exam.akhir);
+                    
+                    if (!isMulaiValid || !isAkhirValid) {
+                        console.warn(`[DATA ERROR] Ujian ${exam.mapel} memiliki tanggal/waktu yang tidak valid.`);
+                        return false; 
+                    }
+
+                    // Ujian aktif jika waktu HARI INI berada di antara tanggal mulai (00:00:00) 
+                    // dan tanggal akhir (23:59:59.999)
+                    const isDateActive = today >= exam.mulai && today <= exam.akhir;
+                    
+                    if (!isDateActive) {
+                        console.log(`[DEBUG FILTER] Ujian "${exam.mapel}" relevan tapi TIDAK AKTIF HARI INI. Jadwal: ${formatDateOnly(exam.mulai)} s.d. ${formatDateOnly(exam.akhir)}.`);
+                    }
+
+                    return isDateActive;
+                });
+
+                console.log(`[DEBUG RENDER] Ujian Aktif HARI INI Ditemukan: ${activeExams.length}`);
+
+
+                // Tampilan: Nama dan Kelas/Jurusan
+                welcomeMessage.textContent = `Selamat Datang, ${user.nama_siswa || user.username}!`;
+                // Menampilkan informasi kelas/jurusan pengguna
+                classInfo.textContent = `Kelas Anda: ${user.kelas || 'N/A'}`; 
+                
+                // Bersihkan daftar ujian lama
+                examListContainer.innerHTML = '';
+                
+                if (activeExams.length > 0) {
+                    activeExams.forEach(exam => {
+                        const examItem = document.createElement('div');
+                        // Tentukan teks target kelas untuk ditampilkan
+                        const targetClassText = exam.kelas.includes("SERUM") 
+                            ? "SEMUA KELAS" 
+                            : exam.kelas.join(', ');
+
+                        // Styling card dengan Tailwind CSS
+                        examItem.className = "p-4 bg-green-50 border-2 border-green-300 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center transition duration-300 hover:shadow-lg";
+                        
+                        examItem.innerHTML = `
+                            <div class="mb-2 sm:mb-0">
+                                <h3 class="font-bold text-lg text-gray-800">${exam.mapel}</h3>
+                                <!-- TAMPILAN HANYA TANGGAL -->
+                                <p class="text-sm text-gray-600">Jadwal: ${formatDateOnly(exam.mulai)} s.d. ${formatDateOnly(exam.akhir)}</p>
+                                <!-- MENAMPILKAN TARGET KELAS UJIAN (JURUSAN) -->
+                                <p class="text-xs text-gray-600 font-semibold">Target Kelas: ${targetClassText}</p>
+                                <p class="text-xs text-gray-500">Guru: ${exam.nama_guru || '-'}</p>
+                            </div>
+                            <a href="${exam.url}" target="_blank"
+                               class="w-full sm:w-auto mt-2 sm:mt-0 text-center bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-full text-sm transform hover:scale-[1.02] transition duration-300 flex items-center justify-center shadow-md">
+                                <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                                </svg>
+                                Mulai Ujian
+                            </a>
+                        `;
+                        examListContainer.appendChild(examItem);
+                    });
+                } else {
+                    // Tampilkan pesan jika tidak ada ujian aktif
+                    const noExamHtml = `
+                        <div class="p-6 bg-yellow-100 border-2 border-yellow-300 rounded-xl text-center">
+                            <p class="text-yellow-800 font-medium text-lg">Tidak ada ujian aktif saat ini untuk kelas Anda.</p>
+                            <p class="text-sm text-yellow-700 mt-1">Silakan cek jadwal ujian Anda.</p>
+                        </div>
+                    `;
+                    examListContainer.innerHTML = noExamHtml;
+                }
+                
+                showContainer('exam-container');
+            };
+
+            // --- CSV Parsing Utility ---
+
+            // Mengubah teks CSV menjadi array of objects
+            function parseCSV(csvText) {
+                const lines = csvText.trim().split('\n').filter(line => line.trim() !== ''); // Filter baris kosong
+                if (lines.length <= 1) return [];
+
+                // Ambil header (baris pertama) dan bersihkan (lowercase, ganti spasi dengan underscore)
+                const headers = lines[0].split(',').map(header => header.trim().toLowerCase().replace(/ /g, '_'));
+
+                // Log header yang ditemukan untuk debugging
+                console.log("[DEBUG] Headers CSV yang Ditemukan:", headers);
+
+                const data = [];
+                for (let i = 1; i < lines.length; i++) {
+                    // Penanganan dasar untuk nilai yang dikutip dan koma di dalam nilai.
+                    // Untuk skenario CSV yang kompleks, diperlukan library parser yang lebih canggih.
+                    const values = lines[i].split(',');
+                    // Lakukan pengecekan ketat jumlah kolom
+                    if (values.length !== headers.length) {
+                         console.warn(`[DEBUG CSV] Baris #${i + 1} diabaikan: Jumlah kolom (${values.length}) tidak cocok dengan header (${headers.length}).`);
+                         continue; 
+                    }
+
+                    const obj = {};
+                    headers.forEach((header, index) => {
+                        obj[header] = values[index] ? values[index].trim() : '';
+                    });
+                    
+                    data.push(obj);
+                }
+                return data;
+            }
+
+            // --- Core Function: Fetch Data ---
+
+            // Mengambil data pengguna dari Google Spreadsheet (CSV)
+            async function fetchUserData() {
+                try {
+                    const response = await fetch(USER_DATA_URL);
+                    if (!response.ok) {
+                        throw new Error(`Gagal memuat data pengguna: ${response.status} ${response.statusText}`);
+                    }
+
+                    const csvText = await response.text();
+                    const userDataArray = parseCSV(csvText);
+
+                    // Hanya terima pengguna yang memiliki username, password, dan kelas. Lakukan trimming data penting
+                    APP_USERS = userDataArray.filter(obj => obj.username && obj.password && obj.kelas)
+                        .map(obj => ({
+                            ...obj,
+                            // TRIMMING UNTUK MENCEGAH MASALAH LOGIN KARENA SPASI
+                            username: obj.username.trim(), 
+                            password: obj.password.trim(), 
+                            class: obj.kelas.trim().toUpperCase() // Simpan kelas dalam uppercase untuk filtering
+                        }));
+                    
+                    if (APP_USERS.length > 0) {
+                        console.log("[DEBUG USER] Data pengguna pertama yang dimuat (Periksa kolom username, password, class):", APP_USERS[0]);
+                    }
+
+                    if (APP_USERS.length === 0) {
+                        throw new Error('Data pengguna kosong atau format CSV tidak valid.');
+                    }
+                } catch (error) {
+                    console.error("Kesalahan saat memuat data pengguna:", error);
+                    throw error; 
+                }
+            }
+
+            // Mengambil data link ujian dari Google Spreadsheet (CSV)
+            async function fetchExamLinks() {
+                try {
+                    const response = await fetch(EXAM_DATA_URL);
+                    if (!response.ok) {
+                        throw new Error(`Gagal memuat link ujian: ${response.status} ${response.statusText}`);
+                    }
+
+                    const csvText = await response.text();
+                    const examDataArray = parseCSV(csvText); 
+
+                    console.log(`[DEBUG EXAM] Jumlah baris data mentah yang ditemukan: ${examDataArray.length}`);
+
+                    APP_EXAM_LINKS = examDataArray.map((item, index) => {
+                        // Kunci yang dicari: mapel, kelas, mulai, akhir, url, nama_guru
+                        const isValid = item.kelas && item.url && item.mapel && item.mulai && item.akhir;
+                        
+                        if (!isValid) {
+                             console.warn(`[DEBUG EXAM] Baris #${index + 1} diabaikan: Data kunci tidak lengkap. Data: ${JSON.stringify(item)}`);
+                             return null;
+                        }
+
+                        const parsedMulai = parseDateString(item.mulai);
+                        const parsedAkhir = parseDateString(item.akhir);
+
+                        if (parsedAkhir) {
+                           // Set waktu akhir ke akhir hari (23:59:59.999) 
+                           // agar ujian dianggap aktif SEPANJANG HARI pada tanggal akhir.
+                           parsedAkhir.setHours(23, 59, 59, 999); 
+                        }
+
+                        if (!parsedMulai || !parsedAkhir) {
+                             console.warn(`[DEBUG EXAM] Baris #${index + 1} GAGAL PARSING: Tanggal tidak valid. Pastikan format YYYY/MM/DD atau DD/MM/YYYY.`);
+                             return null;
+                        }
+
+                        // Semua valid
+                        return {
+                            mapel: item.mapel,
+                            nama_guru: item.nama_guru,
+                            // Split string 'kelas' (comma-separated) into an array and uppercase for consistent lookup
+                            // Contoh: "XII IPA,XI IPS" -> ["XII IPA", "XI IPS"]
+                            // Contoh: "serum" -> ["SERUM"]
+                            kelas: item.kelas.split(',').map(c => c.trim().toUpperCase()), 
+                            // Gunakan tanggal yang sudah diparse
+                            mulai: parsedMulai,
+                            akhir: parsedAkhir,
+                            url: item.url
+                        };
+                    }).filter(item => item !== null);
+                    
+                    console.log(`[DEBUG EXAM] Jumlah ujian yang valid dan dimuat: ${APP_EXAM_LINKS.length}`);
+
+
+                    if (APP_EXAM_LINKS.length === 0) {
+                        // Jika tidak ada link yang valid, anggap ini sebagai peringatan, bukan kegagalan total yang memblokir.
+                        console.warn('Data link ujian kosong. Pastikan format kolom sudah benar.');
+                    }
+
+                } catch (error) {
+                    console.error("Kesalahan saat memuat link ujian:", error);
+                    throw error; 
+                }
+            }
+            
+            // Initalisasi data saat startup
+            async function initializeData() {
+                buttonText.textContent = 'Memuat Data...';
+                buttonLoader.classList.remove('hidden');
+                loginButton.disabled = true;
+                loginMessage.textContent = ''; 
+                
+                let userDataLoaded = false;
+
+                try {
+                    // 1. Fetch User Data (Prioritas Utama untuk Login)
+                    await fetchUserData();
+                    userDataLoaded = true;
+
+                    // Data pengguna berhasil dimuat, aktifkan tombol login
+                    loginButton.disabled = false;
+                    buttonText.textContent = 'Masuk';
+                    loginMessage.textContent = 'Data siap. Silakan masuk.';
+
+                } catch (error) {
+                    // Jika data pengguna gagal, hentikan dan tampilkan error
+                    loginMessage.textContent = `Kesalahan FATAL: Gagal memuat data pengguna. Cek URL dan format CSV. (Detail: ${error.message})`;
+                    buttonText.textContent = 'Data Gagal Dimuat';
+                }
+
+                try {
+                    // 2. Fetch Exam Data (Opsional untuk Login, tapi perlu untuk halaman berikutnya)
+                    await fetchExamLinks();
+                } catch (error) {
+                    // Jika data ujian gagal dimuat, biarkan login tetap berjalan, berikan peringatan
+                    if (userDataLoaded) {
+                         console.warn("PERINGATAN: Data ujian gagal dimuat. Daftar ujian mungkin kosong setelah login.");
+                         loginMessage.textContent = 'Login siap. Data ujian mungkin tidak lengkap.';
+                    }
+                } finally {
+                    buttonLoader.classList.add('hidden');
+                    // Cek otentikasi (sesi) hanya jika data pengguna berhasil dimuat
+                    if (userDataLoaded) {
+                         checkAuth();
+                    }
+                }
+            }
+
+
+            // --- Otentikasi dan Sesi ---
+
+            // Memeriksa status otentikasi saat memuat halaman
+            const checkAuth = () => {
+                // Aktifkan tombol login hanya jika data pengguna sudah dimuat
+                const dataReady = APP_USERS.length > 0;
+                
+                if (dataReady) {
+                    loginButton.disabled = false;
+                    buttonText.textContent = 'Masuk';
+                }
+
+                const storedUser = localStorage.getItem('auth_user');
+                if (storedUser) {
+                    try {
+                        const user = JSON.parse(storedUser);
+                        // Cek apakah user yang tersimpan masih ada di data yang baru dimuat
+                        const existingUser = APP_USERS.find(u => u.username === user.username);
+                        if (existingUser) {
+                             renderExamPage(existingUser);
+                        } else {
+                             // User lama tidak ada di data baru, paksa logout
+                             localStorage.removeItem('auth_user');
+                             showContainer('login-container');
+                        }
+                       
+                    } catch (e) {
+                        localStorage.removeItem('auth_user');
+                        showContainer('login-container');
+                    }
+                } else {
+                    showContainer('login-container');
+                }
+            };
+
+            // --- Event Listeners ---
+
+            // 1. Login Handler
+            loginForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                loginMessage.textContent = '';
+
+                // Pastikan data pengguna sudah dimuat
+                if (APP_USERS.length === 0) {
+                    loginMessage.textContent = 'Data pengguna belum dimuat. Mohon tunggu atau cek pesan kesalahan.';
+                    return;
+                }
+
+                const username = usernameInput.value.trim();
+                const password = passwordInput.value.trim();
+
+                // Cari user di APP_USERS menggunakan nilai yang sudah bersih (trimmed)
+                const user = APP_USERS.find(u => 
+                    u.username === username && u.password === password
+                );
+
+                if (user) {
+                    // Otentikasi Berhasil
+                    localStorage.setItem('auth_user', JSON.stringify(user));
+                    renderExamPage(user);
+                } else {
+                    // Otentikasi Gagal
+                    loginMessage.textContent = 'Username atau Password salah. Silakan coba lagi.';
+                }
+            });
+
+            // 2. Logout Handler
+            logoutButton.addEventListener('click', () => {
+                localStorage.removeItem('auth_user');
+                loginForm.reset(); // Kosongkan formulir
+                showContainer('login-container');
+            });
+
+            // Mulai proses: Ambil semua data yang diperlukan
+            initializeData();
+        });
+    </script>
+</body>
+</html>
